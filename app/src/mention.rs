@@ -1,5 +1,6 @@
 use crate::app::Root;
 use crate::linen::patch;
+use crate::links::links;
 use crate::theme::palette;
 use crate::ui::*;
 use gpui::{prelude::*, *};
@@ -32,12 +33,15 @@ fn reach(text: &str, name: &str) -> Option<usize> {
     (!name.is_empty() && !rest.starts_with(char::is_alphanumeric)).then(|| text.len() - rest.len())
 }
 
-pub fn mentions(text: &str, names: &[String]) -> Vec<(Range<usize>, usize)> {
+pub fn mentions(text: &str, names: &[String], links: &[Range<usize>]) -> Vec<(Range<usize>, usize)> {
     let mut found: Vec<(Range<usize>, usize)> = Vec::new();
     for at in starts(text) {
         let reached = names.iter().enumerate().filter_map(|(ix, name)| Some((reach(&text[at + 1..], name)?, ix)));
         if let Some((long, ix)) = reached.max_by_key(|(long, ix)| (*long, usize::MAX - ix)) {
-            found.push((at..at + 1 + long, ix));
+            let at = at..at + 1 + long;
+            if links.iter().all(|link| link.end <= at.start || at.end <= link.start) {
+                found.push((at, ix));
+            }
         }
     }
     found
@@ -51,7 +55,8 @@ impl Root {
     }
 
     pub fn mentions_me(&self, place: Place, text: &str) -> bool {
-        mentions(text, &self.callable(place)).iter().any(|(_, ix)| *ix == 0)
+        let names = self.callable(place);
+        !names.is_empty() && mentions(text, &names, &links(text)).iter().any(|(_, ix)| *ix == 0)
     }
 
     pub fn look_for_mention(&mut self, cx: &mut Context<Self>) {
@@ -158,12 +163,28 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::mentions;
+    use super::{links, mentions};
+
+    #[test]
+    fn links_do_not_mention_people() {
+        let names = ["Sam", "Sam Smith", "Élodie"].map(String::from);
+        let found = |text: &str| {
+            mentions(text, &names, &links(text)).into_iter().map(|(at, ix)| (text[at].to_owned(), ix)).collect()
+        };
+        let found = |text: &str| -> Vec<(String, usize)> { found(text) };
+        assert!(found("https://example.com/?name=@Sam").is_empty());
+        assert!(found("https://example.com/#@Élodie").is_empty());
+        assert_eq!(found("https://example.com/?name=@Sam @Élodie"), [("@Élodie".into(), 2)]);
+        assert_eq!(found("@Sam, see <https://example.com/?name=@Élodie>"), [("@Sam".into(), 0)]);
+        assert_eq!(found("https://example.com/?name=@Sam @Sam Smith"), [("@Sam Smith".into(), 1)]);
+    }
 
     #[test]
     fn finds_the_longest_name_and_whole_words_only() {
         let names = ["Sam", "Sam Smith", "Élodie"].map(String::from);
-        let found = |text: &str| mentions(text, &names).into_iter().map(|(at, ix)| (text[at].to_owned(), ix)).collect();
+        let found = |text: &str| {
+            mentions(text, &names, &links(text)).into_iter().map(|(at, ix)| (text[at].to_owned(), ix)).collect()
+        };
         let found = |text: &str| -> Vec<(String, usize)> { found(text) };
         assert_eq!(found("hey @sam smith, and (@ÉLODIE)"), [("@sam smith".into(), 1), ("@ÉLODIE".into(), 2)]);
         assert_eq!(found("@Sam: look"), [("@Sam".into(), 0)]);
