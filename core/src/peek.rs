@@ -109,9 +109,9 @@ async fn fetch_picture(link: &str, page: &Spot) -> Option<Vec<u8>> {
     kind.starts_with("image/").then_some(body)
 }
 
-struct Spot {
-    host: String,
-    path: String,
+pub struct Spot {
+    pub host: String,
+    pub path: String,
 }
 
 impl Spot {
@@ -144,7 +144,7 @@ impl Spot {
     }
 }
 
-async fn get(mut spot: Spot) -> Result<(Spot, String, Vec<u8>)> {
+pub async fn get(mut spot: Spot) -> Result<(Spot, String, Vec<u8>)> {
     for _ in 0..MOST_HOPS {
         let answer = spot.ask().await?;
         if let Some(next) = header(&answer.head, "location") {
@@ -238,7 +238,7 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
     }
 }
 
-fn percent(text: &str, stays: impl Fn(u8) -> bool) -> String {
+pub fn percent(text: &str, stays: impl Fn(u8) -> bool) -> String {
     let letter = |byte: u8| if stays(byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") };
     text.bytes().map(letter).collect()
 }
