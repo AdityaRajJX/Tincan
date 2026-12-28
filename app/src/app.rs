@@ -308,6 +308,10 @@ impl Root {
             Event::Call { place, .. } => (self.people.in_room(*place), self.people.on_call == Some(*place)),
             _ => (0, false),
         };
+        let percent = match &event {
+            Event::Progress(key, _) => self.people.percent(key),
+            _ => None,
+        };
         self.people.hear(&event, looking_at);
         match &event {
             Event::Ready(me, saved) => {
@@ -505,6 +509,9 @@ impl Root {
                     return self.lines_pane.update(cx, |_, cx| cx.notify());
                 }
             }
+            Event::Progress(key, _) if self.people.percent(key) == percent => {
+                return self.lines_pane.update(cx, |_, cx| cx.notify());
+            }
             Event::Hits { place, sought, shown } => self.hits(*place, sought, shown, cx),
             Event::Older { place, .. } if self.page == Some(*place) => {
                 if let Some(mark) = self.wanted.take()
@@ -639,7 +646,7 @@ impl Root {
     pub fn renew(&mut self, cx: &mut Context<Self>) {
         if let Some(version) = self.newer.clone()
             && RENEWS
-            && !self.people.saved.asks_first
+            && self.people.saved.renews
             && self.coming.is_none()
         {
             self.unasked = true;
@@ -999,7 +1006,6 @@ impl Root {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("On a call with {}", self.people.title(place))),
             )
@@ -1210,6 +1216,7 @@ impl Root {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap(px(8.))
                             .child(button("yes", yes, Tone::Thread, cx).on_click(accept))
                             .child(button("no", no, Tone::Quiet, cx).on_click(refuse)),

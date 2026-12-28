@@ -471,7 +471,8 @@ impl Root {
                 .child(
                     div()
                         .w_full()
-                        .truncate()
+                        .line_clamp(3)
+                        .text_ellipsis()
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(choice.name.clone()),
@@ -638,11 +639,11 @@ impl Root {
             .child(about(ours, news, cx))
             .children(bar)
             .child(div().flex().flex_wrap().gap(px(8.)).children(act).child(notes));
-        let renews = !self.people.saved.asks_first;
+        let renews = self.people.saved.renews;
         let renew = RENEWS.then(|| {
             let turn = switch("renew", "Update by itself", renews, cx).on_click(cx.listener(move |root, _, _, cx| {
                 root.handle.tell(Command::Renew(!renews));
-                root.people.saved.asks_first = renews;
+                root.people.saved.renews = !renews;
                 root.renew(cx);
             }));
             let says = "Gets a new version when there is one, and uses it the next time Tincan opens.";
@@ -728,10 +729,11 @@ impl Root {
                 .gap(px(10.))
                 .min_h(px(40.))
                 .px(px(12.))
+                .py(px(6.))
                 .rounded(RADIUS)
                 .when(on, |el| el.bg(colors.thread.opacity(0.18)))
                 .hover(|s| s.bg(colors.ink.opacity(0.1)))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().child(name))
                 .when(on, |el| el.child(icon("check", 18., colors.thread)))
                 .on_click(cx.listener(move |root, _, _, _| {
                     let mut choice = root.people.saved.choice.clone();
