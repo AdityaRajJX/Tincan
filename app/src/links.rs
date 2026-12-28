@@ -39,8 +39,7 @@ fn without_the_end(mut link: &str) -> &str {
 
 pub fn linked(mark: u64, text: SharedString, names: &[String], ink: Hsla) -> AnyElement {
     let found = links(&text);
-    let mut called = mentions(&text, names);
-    called.retain(|(at, _)| found.iter().all(|link| link.end <= at.start || at.end <= link.start));
+    let called = mentions(&text, names, &found);
     if found.is_empty() && called.is_empty() {
         return text.into_any_element();
     }
