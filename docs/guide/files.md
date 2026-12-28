@@ -17,6 +17,8 @@ Chidi -> You: `Kept`
 
 The name changes only at the end. So whatever is called `film.mkv` in your folder is whole, and never a file that stopped at 80 %.
 
+When two files or folders in one send have the same name, the second gets a number, like `film (1).mkv`, before it goes. Each keeps its own contents.
+
 ## The stream
 
 ```bytes

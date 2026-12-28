@@ -4,6 +4,7 @@ use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -48,13 +49,37 @@ struct Header {
 }
 
 pub fn gather(paths: &[PathBuf]) -> Result<Vec<Item>> {
-    let mut items = Vec::new();
+    let mut roots = Vec::new();
     for path in paths {
         let path = path.canonicalize().with_context(|| format!("{} could not be read", path.display()))?;
         let name = path.file_name().context("A whole drive cannot be sent.")?.to_string_lossy().into_owned();
+        roots.push((path, name));
+    }
+    let reserved: HashSet<_> = roots.iter().map(|(_, name)| receiving_name(name)).collect();
+    let mut used = HashSet::new();
+    let mut items = Vec::new();
+    for (path, name) in roots {
+        let name = distinct_name(name, &reserved, &mut used);
         collect(&path, name, &mut items)?;
     }
     Ok(items)
+}
+
+fn receiving_name(name: &str) -> String {
+    safe_parts(name).ok().and_then(|parts| parts.into_iter().next()).unwrap_or_else(|| name.into()).to_lowercase()
+}
+
+fn distinct_name(name: String, reserved: &HashSet<String>, used: &mut HashSet<String>) -> String {
+    if used.insert(receiving_name(&name)) {
+        return name;
+    }
+    (1..)
+        .map(|n| numbered_name(&name, n))
+        .find(|name| {
+            let key = receiving_name(name);
+            !reserved.contains(&key) && used.insert(key)
+        })
+        .unwrap_or(name)
 }
 
 fn collect(path: &Path, name: String, items: &mut Vec<Item>) -> Result<()> {
@@ -526,11 +551,14 @@ fn unused(folder: &Path, name: &str) -> PathBuf {
     if !path.exists() {
         return path;
     }
-    let (stem, end) = match name.rsplit_once('.') {
-        Some((stem, end)) if !stem.is_empty() => (stem, format!(".{end}")),
-        _ => (name, String::new()),
-    };
-    (1..).map(|n| folder.join(format!("{stem} ({n}){end}"))).find(|path| !path.exists()).unwrap_or(path)
+    (1..).map(|n| folder.join(numbered_name(name, n))).find(|path| !path.exists()).unwrap_or(path)
+}
+
+fn numbered_name(name: &str, n: usize) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, end)) if !stem.is_empty() => format!("{stem} ({n}).{end}"),
+        _ => format!("{name} ({n})"),
+    }
 }
 
 #[cfg(test)]
@@ -557,6 +585,76 @@ mod tests {
         for opens in ["photo.jpg", "a.b.PDF", "song.mp3", "letter.docx", "film.mkv", "all.zip"] {
             assert!(!may_run(Path::new(opens)), "{opens}");
         }
+    }
+
+    #[tokio::test]
+    async fn same_named_files_stay_separate() {
+        let home = tempfile::tempdir().unwrap();
+        let into = home.path().join("into");
+        let paths = ["one/report.txt", "two/report.txt", "three/report (1).txt", "four/plain.txt"]
+            .map(|name| home.path().join(name));
+        for (index, path) in paths.iter().enumerate() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, [index as u8]).unwrap();
+        }
+        let items = gather(&paths).unwrap();
+        let names = ["report.txt", "report (2).txt", "report (1).txt", "plain.txt"];
+        let taken = take_items(&into, &items, None).await;
+        assert_eq!(taken.tops, names.map(|name| into.join(name)));
+        for (index, (item, name)) in items.iter().zip(names).enumerate() {
+            assert_eq!(item.name, name);
+            assert_eq!(item.path, paths[index].canonicalize().unwrap());
+            assert_eq!(fs::read(into.join(name)).unwrap(), [index as u8]);
+        }
+    }
+
+    #[tokio::test]
+    async fn same_named_folders_stay_separate() {
+        let home = tempfile::tempdir().unwrap();
+        let into = home.path().join("into");
+        let paths = ["one/photos", "two/photos"].map(|name| home.path().join(name));
+        for (index, path) in paths.iter().enumerate() {
+            fs::create_dir_all(path.join("trip")).unwrap();
+            fs::write(path.join("trip/photo.jpg"), [index as u8]).unwrap();
+            fs::write(path.join("notes.txt"), [index as u8 + 2]).unwrap();
+        }
+        let items = gather(&paths).unwrap();
+        let taken = take_items(&into, &items, Some(digest(&items).unwrap())).await;
+        assert_eq!(taken.tops, [into.join("photos"), into.join("photos (1)")]);
+        for (index, name) in ["photos", "photos (1)"].iter().enumerate() {
+            let folder = into.join(name);
+            assert_eq!(fs::read(folder.join("trip/photo.jpg")).unwrap(), [index as u8]);
+            assert_eq!(fs::read(folder.join("notes.txt")).unwrap(), [index as u8 + 2]);
+        }
+        assert_eq!(items[0].top(), paths[0].canonicalize().unwrap());
+        assert_eq!(items[2].top(), paths[1].canonicalize().unwrap());
+        assert_eq!(digest(&taken.items).unwrap(), digest(&items).unwrap());
+    }
+
+    #[test]
+    fn top_names_account_for_the_receiving_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ["one/Photo.jpg", "two/photo.jpg", "three/photo (1).jpg"].map(|name| home.path().join(name));
+        for path in &paths {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, []).unwrap();
+        }
+        let items = gather(&paths).unwrap();
+        let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["Photo.jpg", "photo (2).jpg", "photo (1).jpg"]);
+    }
+
+    async fn take_items(into: &Path, items: &[Item], digest: Option<[u8; 32]>) -> Taken {
+        let mut stream = Vec::new();
+        for item in items {
+            stream.extend(wire::frame(&Header { name: item.name.clone(), size: item.size }).unwrap());
+            stream.extend(fs::read(&item.path).unwrap());
+        }
+        let bytes = items.iter().map(|item| item.size).sum();
+        let (intake, writing) = intake(into.to_owned(), Mark::new(items.len() as u64, bytes), digest, None);
+        intake.tx.send(stream).await.unwrap();
+        drop(intake);
+        writing.await.unwrap().unwrap()
     }
 
     #[tokio::test]
